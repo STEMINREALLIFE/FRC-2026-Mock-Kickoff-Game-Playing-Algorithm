@@ -1,0 +1,847 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rack n’ Roll: play vs the bot</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  color-scheme: light;
+  --bg: #e4e8eb;          /* brushed aluminum */
+  --surface: #f6f7f8;
+  --ink: #1e252b;
+  --muted: #56616b;
+  --line: #b7c0c7;
+  --grid: #2a3238;
+  --cell-empty: #ffffff;
+  --cell-locked: #eceff1;
+  --accent: #f2c230;      /* field safety yellow: your turn, selected piece, focus */
+  --accent-ink: #1e252b;
+  --you: #d3e2f6;
+  --bot: #f6d5d3;
+  --over: #d8dcdf;
+  --red: #ea3323; --blue: #729ce4; --rk: #e09e9b; --bk: #76fbfd; --spoiler: #434343;
+  --spoiler-red: #ff8a80; --spoiler-blue: #8ab4f8;
+  --cell: clamp(34px, 8.6vw, 50px);
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #1a1e22; --surface: #242a30; --ink: #e8ecef; --muted: #9ba6af; --line: #3b444c; --grid: #7d8992;
+    --cell-empty: #2d343b; --cell-locked: #20252a; --you: #233a5c; --bot: #582624; --over: #323940;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1a1e22; --surface: #242a30; --ink: #e8ecef; --muted: #9ba6af; --line: #3b444c; --grid: #7d8992;
+  --cell-empty: #2d343b; --cell-locked: #20252a; --you: #233a5c; --bot: #582624; --over: #323940;
+}
+*, *::before, *::after { box-sizing: inherit; }
+html { scroll-padding-top: env(safe-area-inset-top, 0px); }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 400 15px/1.45 "Barlow", "Helvetica Neue", Arial, sans-serif;
+}
+.page { max-width: 1060px; margin: 0 auto; padding: 22px 18px 40px; }
+h1 {
+  font: 700 clamp(28px, 6vw, 42px)/1 "Barlow Condensed", "Arial Narrow", Arial, sans-serif;
+  letter-spacing: 0.01em; margin: 0 0 8px;
+}
+.intro { margin: 0 0 22px; max-width: 70ch; color: var(--muted); }
+.layout {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 330px); gap: 22px; align-items: start;
+  grid-template-areas: "play panel" "log panel";
+}
+.play { grid-area: play; } .panel { grid-area: panel; } .log { grid-area: log; }
+@media (max-width: 820px) {   /* phone: whose turn and the score sit right under the rack */
+  .layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "play" "panel" "log"; }
+}
+
+/* ---------- rack grid (same rows and columns as the sheet) ---------- */
+.rack-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 4px; }
+table.rack { border-collapse: collapse; font-family: "Barlow Condensed", "Arial Narrow", Arial, sans-serif; }
+.rack th { font-weight: 600; font-size: 15px; padding: 4px 8px; text-align: center; white-space: nowrap; }
+.rack thead th.leg { background: var(--line); color: var(--ink); width: var(--cell); padding: 3px 0; }
+.rack th.spider { text-align: left; font-size: 17px; font-weight: 700; padding-left: 0; }
+.rack th.slotname { color: var(--muted); font-weight: 500; }
+.rack td { padding: 0; border: 1px solid var(--grid); width: var(--cell); min-width: var(--cell); height: var(--cell); }
+.rack tr.second td { border-bottom-width: 3px; }          /* end of a SPIDER */
+.rack tbody tr:last-child td { border-bottom-width: 1px; }
+.slot {
+  position: relative; display: grid; place-items: center; width: 100%; height: 100%;
+  border: 0; margin: 0; padding: 0; background: var(--cell-empty); color: #111;
+  font: 700 clamp(14px, 3.6vw, 19px)/1 "Barlow Condensed", "Arial Narrow", Arial, sans-serif; cursor: default;
+}
+.slot.locked { background: var(--cell-locked); }
+.slot.open { cursor: pointer; }
+.slot.open::before {                                      /* the tube you are about to hang, faint */
+  content: ""; position: absolute; inset: 22%; border-radius: 50%;
+  border: 3px dashed var(--line);
+}
+.slot.open:hover::before, .slot.open:focus-visible::before { border-style: solid; border-color: var(--ghost, var(--blue)); }
+.slot.filled::before {                                    /* pieces are inflatable tubes: a ring behind the code */
+  content: ""; position: absolute; inset: 14%; border-radius: 50%;
+  border: 3px solid rgba(0, 0, 0, 0.16);
+}
+.slot span { position: relative; }
+.slot.c-R { background: var(--red); } .slot.c-B { background: var(--blue); }
+.slot.c-RK { background: var(--rk); } .slot.c-BK { background: var(--bk); }
+.slot.c-S { background: var(--spoiler); color: #fff; }
+.slot.c-S.by-R { color: var(--spoiler-red); } .slot.c-S.by-B { color: var(--spoiler-blue); }
+.slot.c-S::before { border-color: rgba(255, 255, 255, 0.18); }
+.slot.last { outline: 4px solid var(--ink); outline-offset: -4px; z-index: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .slot.last.fresh { animation: drop 420ms ease-out; }
+  @keyframes drop { from { transform: scale(0.6); opacity: 0.2; } to { transform: scale(1); opacity: 1; } }
+}
+.slot:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; z-index: 2; }
+
+@media (max-width: 480px) {   /* phone: size the slots so all 8 legs fit, and keep them square */
+  .page { padding: 16px 12px 32px; }
+  :root { --cell: clamp(26px, calc((100vw - 24px - 118px) / 8), 34px); }
+  .rack th { font-size: 13px; padding: 3px 2px; }
+  .rack th.spider { font-size: 13px; padding-right: 4px; }
+  .rack th.slotname { padding: 3px 5px; }
+}
+
+/* ---------- piece tray ---------- */
+.tray { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 6px; }
+.piece {
+  display: flex; align-items: center; gap: 10px; padding: 7px 12px 7px 8px; min-height: 44px;
+  border: 2px solid var(--line); border-radius: 26px; background: var(--surface); color: var(--ink);
+  font: 500 14px/1.15 "Barlow", Arial, sans-serif; cursor: pointer; text-align: left;
+}
+.piece .ring {
+  width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; flex: none;
+  font: 700 12px/1 "Barlow Condensed", Arial, sans-serif; color: #111;
+}
+.piece .ring.c-B { background: var(--blue); } .piece .ring.c-BK { background: var(--bk); }
+.piece .ring.c-S { background: var(--spoiler); color: var(--spoiler-blue); }
+.piece b { display: block; font-weight: 600; }
+.piece small { color: var(--muted); font-size: 12.5px; }
+.piece[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.piece:disabled { opacity: 0.45; cursor: not-allowed; }
+.piece:focus-visible, button:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.hint { margin: 2px 0 0; color: var(--muted); font-size: 13.5px; }
+
+/* ---------- panel ---------- */
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 14px; }
+table.score { width: 100%; border-collapse: collapse; }
+.score th, .score td { padding: 5px 6px; text-align: center; border-bottom: 1px solid var(--line); font-size: 14px; }
+.score tr:last-child th, .score tr:last-child td { border-bottom: 0; }
+.score th[scope="row"] { text-align: left; font-weight: 500; color: var(--muted); }
+.score thead th { white-space: nowrap; font: 700 15px/1.1 "Barlow Condensed", Arial, sans-serif; padding: 7px 6px; border-bottom: 0; }
+.score thead th.red { background: var(--red); color: #fff; border-radius: 4px 0 0 0; }
+.score thead th.blue { background: var(--blue); color: #111; border-radius: 0 4px 0 0; }
+.score tr.points td { font: 700 26px/1.05 "Barlow Condensed", Arial, sans-serif; font-variant-numeric: tabular-nums; }
+.status {
+  margin: 14px 0 0; padding: 10px 12px; border-radius: 4px; background: var(--over);
+  font: 700 19px/1.15 "Barlow Condensed", Arial, sans-serif;
+}
+.status.you { background: var(--you); box-shadow: inset 4px 0 0 var(--accent); }
+.status.bot { background: var(--bot); }
+dl.facts { margin: 10px 0 0; font-size: 14px; }
+dl.facts dt { color: var(--muted); font-weight: 500; margin-top: 8px; }
+dl.facts dd { margin: 2px 0 0; min-height: 1.4em; }
+.note:not(:empty) { color: var(--ink); font-weight: 600; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.controls label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; font-weight: 500; }
+.controls input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent); }
+.controls small { flex-basis: 100%; color: var(--muted); font-size: 12.5px; margin-top: -8px; }
+.btn {
+  min-height: 44px; padding: 0 18px; border-radius: 6px; border: 2px solid var(--ink); background: var(--ink); color: var(--surface);
+  font: 600 15px/1 "Barlow", Arial, sans-serif; cursor: pointer;
+}
+.rules { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+h2 { font: 700 19px/1.1 "Barlow Condensed", Arial, sans-serif; margin: 0 0 8px; }
+.rules ul { margin: 0; padding-left: 18px; font-size: 13.5px; color: var(--muted); }
+.rules li { margin: 4px 0; }
+
+/* ---------- move log ---------- */
+.log { margin: 0; }
+.log ol { list-style: none; margin: 0; padding: 0; max-height: 340px; overflow-y: auto; border-top: 1px solid var(--line); }
+.log li { padding: 5px 2px; border-bottom: 1px solid var(--line); font-size: 14px; font-variant-numeric: tabular-nums; }
+.log li.red { box-shadow: inset 3px 0 0 var(--red); padding-left: 10px; }
+.log li.blue { box-shadow: inset 3px 0 0 var(--blue); padding-left: 10px; }
+.log li.end { font-weight: 600; }
+.log .empty { color: var(--muted); font-size: 14px; padding: 6px 0; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Rack n’ Roll: play vs the bot</h1>
+  <p class="intro">You are BLUE; the bot is RED. It plays v4: the v2 scoring from the Next Move sheet, plus a lookahead. Each turn it plays its best few options out to the end of the game against an opponent that cuts its ROWS and hunts its KEEPERS, then keeps the option that holds up best. On your turn, pick a piece below the rack and tap an open slot. The bot answers right away.</p>
+
+  <div class="layout">
+    <section class="play" aria-label="Rack">
+      <div class="rack-wrap">
+        <table class="rack" id="rack">
+          <thead><tr><th scope="col">SPIDER</th><th scope="col">Element</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="tray" id="tray" role="group" aria-label="Piece to hang"></div>
+      <p class="hint" id="hint"></p>
+    </section>
+
+    <aside class="panel" aria-label="Game">
+      <table class="score">
+        <thead><tr><th scope="col"><span class="sr">Game</span></th><th scope="col" class="red">RED (bot)</th><th scope="col" class="blue">BLUE (you)</th></tr></thead>
+        <tbody>
+          <tr class="points"><th scope="row">RACK points</th><td id="ptsR">0</td><td id="ptsB">0</td></tr>
+          <tr><th scope="row">RINGERS left</th><td id="ringR"></td><td id="ringB"></td></tr>
+          <tr><th scope="row">KEEPERS left</th><td id="keepR"></td><td id="keepB"></td></tr>
+          <tr><th scope="row">SPOILERS left</th><td id="spoilR"></td><td id="spoilB"></td></tr>
+          <tr><th scope="row">Phase</th><td id="phaseR"></td><td id="phaseB"></td></tr>
+          <tr><th scope="row">Legs filled (of 24)</th><td id="filled" colspan="2"></td></tr>
+          <tr><th scope="row">SUPERCHARGED?</th><td id="super" colspan="2"></td></tr>
+        </tbody>
+      </table>
+
+      <p class="status" id="status" role="status"></p>
+      <dl class="facts">
+        <dt>Note</dt><dd class="note" id="note"></dd>
+        <dt>Bot’s last move</dt><dd id="lastBot">–</dd>
+        <dt>Why</dt><dd id="botWhy">–</dd>
+      </dl>
+
+      <div class="controls">
+        <label><input type="checkbox" id="first"> I go first</label>
+        <button class="btn" id="newGame" type="button">New game</button>
+        <small>Changing who goes first starts a new game.</small>
+      </div>
+
+      <div class="rules">
+        <h2>Rules</h2>
+        <ul>
+          <li>Take turns hanging 1 piece. A 2nd (outer) slot needs a 1st on that leg.</li>
+          <li>Each side has 18 RINGERS + 3 KEEPERS + 2 SPOILERS (an S’s red or blue letters show whose it is).</li>
+          <li>Each side’s first 3 moves are AUTO: KEEPERS (BK) only then; unhung ones are gone after.</li>
+          <li>RACK points use the same rules as the Rack tab (ROWS, SINGLETONS, SUPERCHARGED).</li>
+          <li>Pieces can’t be moved or removed once they’re hung.</li>
+          <li>The game ends when neither side can hang a piece. Most RACK points wins.</li>
+        </ul>
+      </div>
+    </aside>
+
+    <section class="log" aria-label="Move log">
+      <h2>Move log</h2>
+      <ol id="log" aria-live="polite"></ol>
+    </section>
+  </div>
+</div>
+
+<script>
+// ==== ENGINE START: game rules from RackBestMove.gs (Play vs Bot); bot = v4, v2's scoring plus a lookahead ====
+const BM = { RINGERS: 18, KEEPERS: 3, SPIDERS: ['TOP', 'MID', 'BOTTOM'] };
+const PLAY = { AUTO_TURNS: 3, SPOILERS: 2 };
+function scoreBoard_(board) { return boardScore_(board, false); }   // same results as the sheet's Rack scoring (tested)
+
+const OPP_ = { R: 'B', B: 'R' };
+
+/** Which alliance a 1st-row element scores the leg for: 'R', 'B' or ''. */
+function owner_(code) {
+  if (code === 'R' || code === 'RK') return 'R';
+  if (code === 'B' || code === 'BK') return 'B';
+  return '';
+}
+
+/** Why a BLUE move is illegal, or null if it is fine. */
+function playerMoveError_(state, r, c, code) {
+  if (state.board[r][c] !== '') return 'Pieces can’t be moved or removed once they’re hung.';
+  if (['B', 'BK', 'S'].indexOf(code) === -1) return 'You are BLUE: use B, BK or S.';
+  if (r % 2 === 1 && state.board[r - 1][c] === '') return 'That leg has no 1st piece yet, so its 2nd slot isn’t open.';
+  const left = piecesFor_(state, 'B');
+  if (code === 'B' && left.ringers === 0) return 'You have no RINGERS left.';
+  if (code === 'BK' && !left.inAuto) return 'KEEPERS can only be hung in AUTO (your first ' + PLAY.AUTO_TURNS + ' moves).';
+  if (code === 'BK' && left.keepers === 0) return 'You have no KEEPERS left.';
+  if (code === 'S' && left.spoilers === 0) return 'You have no SPOILERS left.';
+  return null;
+}
+
+/** Plays bot moves (and passes) until it is your turn or nobody can move. */
+function advance_(state) {
+  for (let guard = 0; guard < 200 && !state.over; guard++) {
+    if (state.toMove === 'R') {
+      const m = state.botDone ? null : botChoose_(state, 'R');
+      if (m) {
+        applyMove_(state, 'R', m.r, m.c, m.code);
+        state.lastBotWhy = m.why || '';
+        state.toMove = 'B';
+        continue;
+      }
+      if (!state.botDone) {
+        state.botDone = true;
+        state.log.push('RED (bot) has no pieces or open slots left, so you keep playing.');
+      }
+      if (canMove_(state, 'B')) state.toMove = 'B'; else finish_(state);
+    } else {
+      if (canMove_(state, 'B')) return;
+      if (!state.blueDone) {
+        state.blueDone = true;
+        state.log.push('BLUE (you) can’t hang anything else, so the bot plays on.');
+      }
+      if (!state.botDone && canMove_(state, 'R')) state.toMove = 'R'; else finish_(state);
+    }
+  }
+}
+
+function applyMove_(state, side, r, c, code) {
+  const before = scoreBoard_(state.board)[side];
+  const inAuto = state.moves[side] < PLAY.AUTO_TURNS;
+  const legOwner = r % 2 ? owner_(state.board[r - 1][c]) : '';
+  state.board[r][c] = code;
+  if (code === 'S') { state.spoilers[side]++; state.spoilerBy[r + ',' + c] = side; }
+  const gain = scoreBoard_(state.board)[side] - before;
+  state.moves[side]++;
+  const who = side === 'R' ? 'RED (bot)' : 'BLUE (you)';
+  const where = BM.SPIDERS[Math.floor(r / 2)] + ' leg ' + (c + 1) + ', ' + (r % 2 ? '2nd' : '1st');
+  let tag = inAuto ? '   [AUTO]' : '';
+  if (code === 'S') tag += '   [SPOILER]';
+  else if (legOwner && legOwner !== side) tag += '   [BLOCK]';
+  const text = where + ': ' + code + '   +' + gain + ' RACK pts' + tag;
+  state.log.push((state.moves.R + state.moves.B) + '. ' + who + ': ' + text);
+  if (side === 'R') { state.lastBot = { r, c }; state.lastBotText = text; }
+}
+
+function finish_(state) {
+  state.over = true;
+  const p = scoreBoard_(state.board);
+  state.log.push('GAME OVER: RED ' + p.R + ', BLUE ' + p.B + '. ' + resultText_(p) + '.');
+}
+
+function resultText_(p) {
+  if (p.B > p.R) return 'You win';
+  if (p.R > p.B) return 'The bot wins';
+  return 'Tie';
+}
+
+/** Pieces a side can still hang. KEEPERS only while that side is still in AUTO. */
+function piecesFor_(state, side) {
+  let ringers = 0, keepers = 0, spoilers = 0;
+  state.board.forEach((row) => row.forEach((v) => {
+    if (v === side) ringers++;
+    if (v === side + 'K') keepers++;
+    if (v === side + 'S') spoilers++;
+  }));
+  // Rack tab: RS / BS in the grid say whose SPOILER it is. Play tab: plain S, counted as hung.
+  const spoilersUsed = state.splitSpoilers ? spoilers : state.spoilers[side];
+  const inAuto = state.moves[side] < PLAY.AUTO_TURNS;
+  return {
+    ringers: Math.max(0, BM.RINGERS - ringers),
+    keepers: inAuto ? Math.max(0, BM.KEEPERS - keepers) : 0,
+    spoilers: Math.max(0, PLAY.SPOILERS - spoilersUsed),
+    inAuto,
+  };
+}
+
+/** Every legal placement for a side: any piece it has left on any open slot (2nd slots need a 1st). */
+function legalMoves_(state, side) {
+  const left = piecesFor_(state, side);
+  const codes = [];
+  if (left.ringers > 0) codes.push(side);
+  if (left.keepers > 0) codes.push(side + 'K');
+  if (left.spoilers > 0) codes.push(state.splitSpoilers ? side + 'S' : 'S');
+  const out = [];
+  if (!codes.length) return out;
+  for (let r = 0; r < 6; r++) {
+    for (let c = 0; c < 8; c++) {
+      if (state.board[r][c] !== '' || (r % 2 === 1 && state.board[r - 1][c] === '')) continue;
+      codes.forEach((code) => out.push({ r, c, code }));
+    }
+  }
+  return out;
+}
+
+function canMove_(state, side) {
+  return legalMoves_(state, side).length > 0;
+}
+
+/** Same scoring as scoreRack_, straight from the 6x8 board; forceSuper scores it as if SUPERCHARGED. */
+function boardScore_(board, forceSuper) {
+  let filled = 0;
+  for (let s = 0; s < 3; s++) for (let c = 0; c < 8; c++) if (board[2 * s][c] !== '') filled++;
+  const sup = forceSuper || filled === 24;
+  const own = [[], [], []], w = [[], [], []];
+  for (let s = 0; s < 3; s++) {
+    for (let c = 0; c < 8; c++) {
+      const inn = board[2 * s][c], o = owner_(inn);
+      own[s][c] = o;
+      w[s][c] = !o ? 0 : (sup && board[2 * s + 1][c] === o) ? (inn.length === 2 ? 3 : 2) : 1;
+    }
+  }
+  const pts = { R: 0, B: 0 };
+  for (let s = 0; s < 3; s++) {
+    const o = own[s];
+    if (o[0] && o.every((x) => x === o[0])) { pts[o[0]] += Math.pow(2, w[s].reduce((a, b) => a + b, 0)); continue; }
+    for (let c = 0; c < 8; c++) {
+      const x = o[c];
+      if (!x || o[(c + 7) % 8] === x || o[(c + 1) % 8] !== x) continue;
+      let len = 0;
+      for (let k = c; o[k] === x; k = (k + 1) % 8) len += w[s][k];
+      pts[x] += Math.pow(2, len);
+    }
+  }
+  for (let c = 0; c < 8; c++) {
+    const t = own[0][c], m = own[1][c], b = own[2][c];
+    if (t && t === m) pts[t] += Math.pow(2, w[0][c] + w[1][c] + (b === t ? w[2][c] : 0));
+    else if (m && m === b) pts[m] += Math.pow(2, w[1][c] + w[2][c]);
+  }
+  for (let s = 0; s < 3; s++) {
+    for (let c = 0; c < 8; c++) {
+      const x = own[s][c];
+      if (!x) continue;
+      if (own[s][(c + 7) % 8] === x || own[s][(c + 1) % 8] === x ||
+          (s > 0 && own[s - 1][c] === x) || (s < 2 && own[s + 1][c] === x)) continue;
+      pts[x] += Math.pow(2, w[s][c]);
+    }
+  }
+  return pts;
+}
+
+// ---- Bot v4: v2's move scoring, plus a lookahead that plays its best options out to the end ----
+// MINE is how the bot values moves (the v2 weights, plus "take the biggest swing" once the RACK is full).
+// CUTTER and HUNTER are the two kinds of opponent it plans against: one that cuts its ROWS apart,
+// and one that also spoils its KEEPERS early. Each option is only as good as its worse playout.
+const BOT = {
+  MINE:   { PLAN: 0.4, BLOCK: 1.0, CONTEST: 0.25, ROOM: 2, KC: 1, KB: 1, KK: 0 },
+  CUTTER: { PLAN: 0.4, BLOCK: 1.0, CONTEST: 1,    ROOM: 2, KC: 1, KB: 1, KK: 0 },
+  HUNTER: { PLAN: 0.4, BLOCK: 1.0, CONTEST: 1,    ROOM: 2, KC: 1, KB: 1, KK: 0.5 },
+  WIDTH: 6,   // options it plays out each turn
+};
+
+/** One side's RACK points from per-leg weights (0 = not that side's leg). Same rules as boardScore_. */
+function weightScore_(w) {
+  let t = 0;
+  for (let s = 0; s < 3; s++) {
+    const row = w[s];
+    if (row.every((x) => x > 0)) { t += Math.pow(2, row.reduce((a, b) => a + b, 0)); continue; }
+    for (let c = 0; c < 8; c++) {
+      if (!row[c] || row[(c + 7) % 8] || !row[(c + 1) % 8]) continue;   // start of a ROW of 2 or more
+      let len = 0;
+      for (let k = c; row[k]; k = (k + 1) % 8) len += row[k];
+      t += Math.pow(2, len);
+    }
+  }
+  for (let c = 0; c < 8; c++) {
+    const a = w[0][c], b = w[1][c], d = w[2][c];
+    if (a && b) t += Math.pow(2, a + b + d);
+    else if (b && d) t += Math.pow(2, b + d);
+  }
+  for (let s = 0; s < 3; s++) {
+    for (let c = 0; c < 8; c++) {
+      if (!w[s][c]) continue;
+      if (w[s][(c + 7) % 8] || w[s][(c + 1) % 8] || (s > 0 && w[s - 1][c]) || (s < 2 && w[s + 1][c])) continue;
+      t += Math.pow(2, w[s][c]);
+    }
+  }
+  return t;
+}
+
+/**
+ * Side X's RACK points with legs weighted three ways:
+ * 'NS' never SUPERCHARGED, 'SC' SUPERCHARGED as the RACK stands, 'FULL' SUPERCHARGED with every leg X can
+ * still cover counted as covered (a leg blocked by the other side stays at 1).
+ */
+function sideScore_(board, X, mode) {
+  const w = [[], [], []];
+  for (let s = 0; s < 3; s++) {
+    for (let c = 0; c < 8; c++) {
+      const inn = board[2 * s][c], out = board[2 * s + 1][c];
+      if (owner_(inn) !== X) { w[s][c] = 0; continue; }
+      const big = inn.length === 2 ? 3 : 2;   // covered KEEPER counts 3, covered RINGER 2
+      if (mode === 'NS') w[s][c] = 1;
+      else if (mode === 'SC') w[s][c] = out === X ? big : 1;
+      else w[s][c] = (out === '' || out === X) ? big : 1;
+    }
+  }
+  return weightScore_(w);
+}
+
+function legsFilled_(board) {
+  let n = 0;
+  for (let s = 0; s < 3; s++) for (let c = 0; c < 8; c++) if (board[2 * s][c] !== '') n++;
+  return n;
+}
+
+/** The sheet's Expected points for side X. p = chance the RACK ends SUPERCHARGED (legs filled / 24). */
+function plan_(board, X, p, L) {
+  const pe = legsFilled_(board) === 24 ? 1 : p;
+  const ns = pe < 1 ? sideScore_(board, X, 'NS') : 0;
+  const sc = L < 1 ? sideScore_(board, X, 'SC') : 0;
+  const fu = L > 0 ? sideScore_(board, X, 'FULL') : 0;
+  return (1 - pe) * ns + pe * ((1 - L) * sc + L * fu);
+}
+
+/** How much side Y's Expected points change if `code` is hung at board[r][c]. */
+function gainAt_(board, Y, r, c, code, p, L, base) {
+  board[r][c] = code;
+  const v = plan_(board, Y, p, L) - base;
+  board[r][c] = '';
+  return v;
+}
+
+/** What side Y loses if its uncovered leg (2nd slot board[r][c]) gets blocked, its other open legs counted as covered. */
+function stake_(board, Y, r, c) {
+  const before = sideScore_(board, Y, 'FULL');
+  board[r][c] = 'S';
+  const after = sideScore_(board, Y, 'FULL');
+  board[r][c] = '';
+  return before - after;
+}
+
+function emptyNeighbours_(board, s, c) {
+  let n = 0;
+  if (board[2 * s][(c + 7) % 8] === '') n++;
+  if (board[2 * s][(c + 1) % 8] === '') n++;
+  if (s > 0 && board[2 * s - 2][c] === '') n++;
+  if (s < 2 && board[2 * s + 2][c] === '') n++;
+  return n;
+}
+
+function isSpoiler_(code) { return code === 'S' || code === 'RS' || code === 'BS'; }
+
+/**
+ * Every leg's one option for side X under a style `cfg`, best first: [{ m: { r, c, code, kind }, v }].
+ *   empty leg               -> 1st tube (KEEPER while X has AUTO KEEPERS, else RINGER):
+ *                              X's gain + CONTEST x the other side's gain if it took that leg
+ *   X's leg, no 2nd tube    -> cover it: X's gain (+ KC x what a block would cost X, once the RACK is full;
+ *                              + KK x that before it is full, for a KEEPER)
+ *   their leg, no 2nd tube  -> block it (SPOILER while X has any, else RINGER):
+ *                              BLOCK x what covering it would be worth to them (+ KB x their stake, same rule)
+ *   plus ROOM x empty neighbouring legs. Ties go to the lower leg (TOP 1 first).
+ */
+function moveValues_(state, X, cfg) {
+  const O = OPP_[X], b = state.board;
+  const me = piecesFor_(state, X), them = piecesFor_(state, O);
+  const filled = legsFilled_(b), full = filled === 24, p = filled / 24, L = cfg.PLAN;
+  const P = full ? 1 : 0;
+  const e0 = plan_(b, X, p, L), eo0 = plan_(b, O, p, L);
+  const auto = me.inAuto && me.keepers > 0;
+  const spoiler = state.splitSpoilers ? X + 'S' : 'S';
+  const out = [];
+  for (let s = 0; s < 3; s++) {
+    for (let c = 0; c < 8; c++) {
+      const r1 = 2 * s, r2 = r1 + 1, inn = b[r1][c], outer = b[r2][c], o = owner_(inn);
+      let m, v;
+      if (inn === '') {
+        if (!auto && me.ringers === 0) continue;
+        const code = auto ? X + 'K' : X;
+        const mine = gainAt_(b, X, r1, c, code, p, L, e0);
+        const theirs = gainAt_(b, O, r1, c, them.keepers > 0 ? O + 'K' : O, p, L, eo0);
+        v = mine + cfg.CONTEST * theirs;
+        m = { r: r1, c, code, kind: auto ? 'keeper' : '1st', contested: theirs >= mine && theirs > 0 };
+      } else if (outer !== '' || auto) {
+        continue;
+      } else if (o === X) {
+        if (me.ringers === 0) continue;
+        v = gainAt_(b, X, r2, c, X, p, L, e0);
+        const w = cfg.KC * P + (inn === X + 'K' && !full ? cfg.KK : 0);
+        if (w) v += w * stake_(b, X, r2, c);
+        m = { r: r2, c, code: X, kind: inn === X + 'K' ? '2nd keeper' : '2nd' };
+      } else if (o === O) {
+        const code = me.spoilers > 0 ? spoiler : X;
+        if (code === X && me.ringers === 0) continue;
+        v = cfg.BLOCK * gainAt_(b, O, r2, c, O, p, L, eo0);
+        const w = cfg.KB * P + (inn === O + 'K' && !full ? cfg.KK : 0);
+        if (w) v += w * stake_(b, O, r2, c);
+        m = { r: r2, c, code, kind: inn === O + 'K' ? 'block keeper' : 'block' };
+      } else {
+        continue;   // 2nd slot over a SPOILER: does nothing
+      }
+      v += cfg.ROOM * emptyNeighbours_(b, s, c) + 1e-9 * (24 - (s * 8 + c));
+      out.push({ m, v });
+    }
+  }
+  out.sort((a, z) => z.v - a.v);
+  return out;
+}
+
+/** One move by style `cfg`: its best option, or a spare tube when nothing scores or blocks. */
+function styleMove_(state, X, cfg) {
+  const ranked = moveValues_(state, X, cfg);
+  return ranked.length ? ranked[0].m : botSpare_(state, X);
+}
+
+function cloneState_(state) {
+  return {
+    board: state.board.map((row) => row.slice()),
+    moves: { R: state.moves.R, B: state.moves.B },
+    spoilers: { R: state.spoilers.R, B: state.spoilers.B },
+    splitSpoilers: state.splitSpoilers,
+  };
+}
+
+/** Plays the game to the end from `state` (X has just moved): X plays MINE, the other side plays `theirCfg`. */
+function playout_(state, X, theirCfg) {
+  const O = OPP_[X];
+  let Y = O;
+  for (let guard = 0; guard < 200; guard++) {
+    const m = styleMove_(state, Y, Y === X ? BOT.MINE : theirCfg);
+    if (!m) {
+      if (!legalMoves_(state, OPP_[Y]).length) break;
+      Y = OPP_[Y];
+      continue;
+    }
+    state.board[m.r][m.c] = m.code;
+    if (isSpoiler_(m.code)) state.spoilers[Y]++;
+    state.moves[Y]++;
+    Y = OPP_[Y];
+  }
+  const pts = boardScore_(state.board, false);
+  return pts[X] - pts[O];
+}
+
+/**
+ * The bot's move for side X: { r, c, code, kind, why } or null when it can't hang anything.
+ * It takes its WIDTH best options by MINE, plays each one out against a CUTTER and a HUNTER,
+ * and keeps the option whose worse final margin is best.
+ */
+function botChoose_(state, X) {
+  if (!legalMoves_(state, X).length) return null;
+  const cands = moveValues_(state, X, BOT.MINE).slice(0, BOT.WIDTH);
+  if (!cands.length) return botSpare_(state, X);
+  let best = null;
+  if (cands.length === 1) best = { m: cands[0].m, worst: null };
+  else {
+    cands.forEach(({ m }) => {
+      let worst = Infinity;
+      [BOT.CUTTER, BOT.HUNTER].forEach((cfg) => {
+        const sim = cloneState_(state);
+        sim.board[m.r][m.c] = m.code;
+        if (isSpoiler_(m.code)) sim.spoilers[X]++;
+        sim.moves[X]++;
+        worst = Math.min(worst, playout_(sim, X, cfg));
+      });
+      if (!best || worst > best.worst) best = { m, worst };
+    });
+  }
+  const m = best.m;
+  m.why = botWhy_(m, best.worst, cands.length);
+  return m;
+}
+
+/** Nothing left that scores or blocks a cover: hang a spare tube where it costs the other side most. */
+function botSpare_(state, X) {
+  const O = OPP_[X], moves = legalMoves_(state, X);
+  if (!moves.length) return null;
+  const base = sideScore_(state.board, O, 'FULL');
+  let best = null;
+  moves.forEach((m) => {
+    state.board[m.r][m.c] = m.code;
+    const loss = base - sideScore_(state.board, O, 'FULL');
+    state.board[m.r][m.c] = '';
+    const spoil = isSpoiler_(m.code) ? 1 : 0, idx = Math.floor(m.r / 2) * 8 + m.c;
+    if (!best || loss > best.loss || (loss === best.loss && (spoil > best.spoil ||
+        (spoil === best.spoil && idx < best.idx)))) best = { m, loss, spoil, idx };
+  });
+  best.m.kind = 'spare';
+  best.m.why = botWhy_(best.m, null, 0);
+  return best.m;
+}
+
+function botWhy_(m, worst, n) {
+  let why;
+  if (m.kind === 'keeper') why = 'AUTO: placed a KEEPER where it can anchor a long ROW.';
+  else if (m.kind === '1st') why = m.contested ? 'Took an empty leg you needed for a ROW.' : 'Took an empty leg to build its ROWS.';
+  else if (m.kind === '2nd keeper') why = 'Covered its KEEPER before you could spoil it.';
+  else if (m.kind === '2nd') why = 'Covered its own leg before you could block it.';
+  else if (m.kind === 'block keeper') why = 'Spoiled your KEEPER before you could cover it.';
+  else if (m.kind === 'block') why = 'Blocked your cover on that leg.';
+  else why = 'Nothing left that scores, so it used a spare tube where it hurts you most.';
+  if (worst !== null && n > 1) {
+    why += ' It tried its ' + n + ' best options to the end of the game; this one held up best (worst case: ' +
+      (worst >= 0 ? 'ahead by ' : 'behind by ') + Math.abs(worst).toLocaleString('en-US') + ').';
+  }
+  return why;
+}
+
+/** A fresh game, as newGame_ in the script builds it (the page plays the bot's opening itself). */
+function newGameState_(playerFirst) {
+  return {
+    board: [0, 1, 2, 3, 4, 5].map(() => ['', '', '', '', '', '', '', '']),
+    moves: { R: 0, B: 0 },
+    spoilers: { R: 0, B: 0 },
+    spoilerBy: {},
+    toMove: playerFirst ? 'B' : 'R',
+    over: false, botDone: false, blueDone: false,
+    log: [], lastBot: null, lastBotText: '',
+    note: playerFirst ? 'New game: you go first.' : 'New game: the bot went first.',
+  };
+}
+// ==== ENGINE END ====
+
+// ---------------------------------------------------------------- page
+(function () {
+  const STORE = 'racknroll-play';
+  const PIECES = [
+    { code: 'B', name: 'RINGER', extra: '' },
+    { code: 'BK', name: 'KEEPER', extra: 'AUTO only' },
+    { code: 'S', name: 'SPOILER', extra: 'scores for nobody' },
+  ];
+  const $ = (id) => document.getElementById(id);
+  const fmt = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  let state, playerFirst = true, selected = 'B', busy = false, freshBot = false;
+
+  function save() {
+    try { localStorage.setItem(STORE, JSON.stringify({ state, playerFirst })); } catch (e) { /* private mode: play without saving */ }
+  }
+  function load() {
+    try {
+      const d = JSON.parse(localStorage.getItem(STORE) || 'null');
+      if (!d || !d.state || !Array.isArray(d.state.board)) return false;
+      state = d.state; playerFirst = d.playerFirst !== false;
+      if (!state.spoilerBy) state.spoilerBy = {};
+      return true;
+    } catch (e) { return false; }
+  }
+
+  // --- rack grid, built once: same rows and columns as the sheet
+  const cells = [];
+  (function buildRack() {
+    const headRow = document.querySelector('#rack thead tr');
+    for (let c = 0; c < 8; c++) { const th = document.createElement('th'); th.scope = 'col'; th.className = 'leg'; th.textContent = c + 1; headRow.appendChild(th); }
+    const body = document.querySelector('#rack tbody');
+    for (let r = 0; r < 6; r++) {
+      const tr = document.createElement('tr'); tr.className = r % 2 ? 'second' : 'first';
+      if (r % 2 === 0) { const th = document.createElement('th'); th.scope = 'rowgroup'; th.rowSpan = 2; th.className = 'spider'; th.textContent = BM.SPIDERS[r / 2]; tr.appendChild(th); }
+      const slotName = document.createElement('th'); slotName.scope = 'row'; slotName.className = 'slotname'; slotName.textContent = r % 2 ? '2nd' : '1st'; tr.appendChild(slotName);
+      cells.push([]);
+      for (let c = 0; c < 8; c++) {
+        const td = document.createElement('td'); const b = document.createElement('button');
+        b.type = 'button'; b.className = 'slot'; b.dataset.r = r; b.dataset.c = c; b.appendChild(document.createElement('span'));
+        b.addEventListener('click', () => onSlot(r, c));
+        td.appendChild(b); tr.appendChild(td); cells[r].push(b);
+      }
+      body.appendChild(tr);
+    }
+  })();
+
+  // --- piece tray
+  const trayButtons = {};
+  PIECES.forEach((p) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'piece'; b.setAttribute('aria-pressed', 'false');
+    b.innerHTML = '<span class="ring c-' + p.code + '">' + p.code + '</span><span><b>' + p.name + '</b><small></small></span>';
+    b.addEventListener('click', () => { selected = p.code; render(); });
+    $('tray').appendChild(b); trayButtons[p.code] = b;
+  });
+
+  function available(code) {
+    const left = piecesFor_(state, 'B');
+    return code === 'B' ? left.ringers > 0 : code === 'BK' ? left.keepers > 0 : left.spoilers > 0;
+  }
+  function pickDefault() {   // KEEPERS are use-them-or-lose-them, so offer one first during AUTO
+    if (available('BK')) selected = 'BK'; else if (available('B')) selected = 'B'; else if (available('S')) selected = 'S';
+  }
+  function keepSelectionValid() { if (!available(selected)) pickDefault(); }
+
+  // --- game flow (same order as the script: your move, then the bot plays until it is your turn)
+  function startGame() {
+    state = newGameState_(playerFirst);
+    pickDefault();
+    if (state.toMove === 'R') runBot(); else { save(); render(); }
+  }
+  function runBot() {
+    busy = true; render();
+    setTimeout(() => {
+      const before = state.lastBot;
+      advance_(state);
+      freshBot = state.lastBot !== before;
+      busy = false; keepSelectionValid(); save(); render();
+    }, 320);
+  }
+  function onSlot(r, c) {
+    if (busy) return;
+    if (state.over) { state.note = 'The game is over. Press “New game” to play again.'; render(); return; }
+    if (state.toMove !== 'B') { state.note = 'Wait for the bot to move.'; render(); return; }
+    const err = playerMoveError_(state, r, c, selected);
+    if (err) { state.note = err; render(); return; }
+    applyMove_(state, 'B', r, c, selected);
+    state.note = '';
+    state.toMove = 'R';
+    save();
+    runBot();
+  }
+
+  // --- drawing
+  function render() {
+    const by = state.spoilerBy || {};
+    const yourTurn = !state.over && !busy && state.toMove === 'B';
+    for (let r = 0; r < 6; r++) for (let c = 0; c < 8; c++) {
+      const v = state.board[r][c], b = cells[r][c];
+      const open = !v && (r % 2 === 0 || state.board[r - 1][c] !== '');
+      const cls = ['slot'];
+      if (v) cls.push('filled', 'c-' + v); else if (open) { if (yourTurn) cls.push('open'); } else cls.push('locked');
+      if (v === 'S' && by[r + ',' + c]) cls.push('by-' + by[r + ',' + c]);
+      const isLast = state.lastBot && state.lastBot.r === r && state.lastBot.c === c;
+      if (isLast) { cls.push('last'); if (freshBot) cls.push('fresh'); }
+      b.className = cls.join(' ');
+      b.firstChild.textContent = v;
+      const who = v === 'S' && by[r + ',' + c] ? (by[r + ',' + c] === 'R' ? ' (RED’s)' : ' (yours)') : '';
+      b.setAttribute('aria-label', BM.SPIDERS[Math.floor(r / 2)] + ' leg ' + (c + 1) + ', ' + (r % 2 ? '2nd' : '1st') + ' slot: ' +
+        (v ? v + who + (isLast ? ', bot’s last move' : '') : open ? 'open' : 'needs a 1st piece first'));
+      b.setAttribute('aria-disabled', yourTurn && open ? 'false' : 'true');
+    }
+    freshBot = false;
+    const ghost = { B: 'var(--blue)', BK: 'var(--bk)', S: 'var(--spoiler)' }[selected];
+    document.querySelector('#rack').style.setProperty('--ghost', ghost);
+
+    const p = scoreBoard_(state.board), red = piecesFor_(state, 'R'), blue = piecesFor_(state, 'B');
+    let filled = 0; for (let r = 0; r < 6; r += 2) state.board[r].forEach((v) => { if (v) filled++; });
+    const phase = (s) => state.moves[s] < PLAY.AUTO_TURNS ? 'AUTO (move ' + (state.moves[s] + 1) + ' of ' + PLAY.AUTO_TURNS + ')' : 'TELEOP';
+    $('ptsR').textContent = fmt(p.R); $('ptsB').textContent = fmt(p.B);
+    $('ringR').textContent = red.ringers; $('ringB').textContent = blue.ringers;
+    $('keepR').textContent = red.keepers; $('keepB').textContent = blue.keepers;
+    $('spoilR').textContent = red.spoilers; $('spoilB').textContent = blue.spoilers;
+    $('phaseR').textContent = phase('R'); $('phaseB').textContent = phase('B');
+    $('filled').textContent = filled; $('super').textContent = filled === 24 ? 'YES' : 'NO';
+
+    const st = $('status');
+    if (state.over) { st.textContent = 'GAME OVER: ' + resultText_(p); st.className = 'status'; }
+    else if (busy || state.toMove === 'R') { st.textContent = 'BOT’S TURN'; st.className = 'status bot'; }
+    else { st.textContent = 'YOUR TURN (BLUE)'; st.className = 'status you'; }
+    $('note').textContent = state.note || '';
+    $('lastBot').textContent = state.lastBotText || '–';
+    $('botWhy').textContent = (state.lastBotText && state.lastBotWhy) || '–';
+
+    PIECES.forEach((pc) => {
+      const b = trayButtons[pc.code];
+      const n = pc.code === 'B' ? blue.ringers : pc.code === 'BK' ? blue.keepers : blue.spoilers;
+      const why = pc.code === 'BK' && !blue.inAuto ? 'AUTO is over' : n + ' left' + (pc.extra ? ', ' + pc.extra : '');
+      b.querySelector('small').textContent = why;
+      b.disabled = n === 0 || state.over;
+      b.setAttribute('aria-pressed', String(selected === pc.code && !b.disabled));
+    });
+    $('hint').textContent = state.over ? 'Start a new game to play again.'
+      : yourTurn ? 'Hanging: ' + { B: 'RINGER (B)', BK: 'KEEPER (BK)', S: 'SPOILER (S)' }[selected] + '. Tap an open slot.'
+      : 'The bot is choosing its move…';
+
+    const log = $('log');
+    log.innerHTML = '';
+    if (!state.log.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = 'No moves yet.'; log.appendChild(li); }
+    state.log.forEach((line) => {
+      const li = document.createElement('li'); li.textContent = line;
+      li.className = /RED \(bot\)/.test(line) && /^\d/.test(line) ? 'red' : /BLUE \(you\)/.test(line) && /^\d/.test(line) ? 'blue' : /^GAME OVER/.test(line) ? 'end' : '';
+      log.appendChild(li);
+    });
+    log.scrollTop = log.scrollHeight;
+    $('first').checked = playerFirst;
+  }
+
+  $('first').addEventListener('change', (e) => { playerFirst = e.target.checked; if (!busy) startGame(); });
+  $('newGame').addEventListener('click', () => { if (!busy) startGame(); });
+
+  if (load()) { keepSelectionValid(); if (!state.over && state.toMove === 'R') runBot(); else render(); }
+  else startGame();
+})();
+</script>
+</body>
+</html>
