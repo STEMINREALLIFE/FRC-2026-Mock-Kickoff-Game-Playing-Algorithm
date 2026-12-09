@@ -1,6 +1,7 @@
 # FRC-2026-Mock-Kickoff-Game-Playing-Algorithm
 
 Link to Website: https://steminreallife.github.io/FRC-2026-Mock-Kickoff-Game-Playing-Algorithm/
+
 This is an algorithm that plays the FRC 2026 Mock Kickoff Game made by FRC Team 5572
 
 Rack n' Roll is a 2:30 match between two alliances of 3 robots, red and blue. Robots hang inflatable tubes on a central structure called the RACK, and you score mainly by making long unbroken ROWS of your color.
